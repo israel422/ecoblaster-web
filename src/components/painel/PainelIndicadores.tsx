@@ -360,7 +360,6 @@ const CORES_MOTIVO: Record<string, string> = {
   "Manutenção de equipamento": "#795548",
   "Deslocamento entre obras": "#e8710a",
   "Sem obra disponível": "#5d6f6c",
-  Outro: "#e52592",
 };
 
 interface MotivosPorOperador {
@@ -443,7 +442,9 @@ function TabelaFrequencia({
       const lista: Justificativa[] = resp.ok ? await resp.json() : [];
       if (cancelado) return;
       const mapa: Record<string, string> = {};
-      for (const j of lista) mapa[chaveJust(j.cpf, j.data)] = j.motivo;
+      for (const j of lista) {
+        if (MOTIVOS_JUSTIFICATIVA.includes(j.motivo)) mapa[chaveJust(j.cpf, j.data)] = j.motivo;
+      }
       setJustificativas(mapa);
       setCarregandoJust(false);
     }
