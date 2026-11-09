@@ -32,4 +32,7 @@ export const FOTOS_CONFIG: Record<string, string[]> = {
     "Cava pronta com trena medindo a largura",
     "Cava pronta com trena medindo a profundidade",
   ],
+  // Serviço de acesso (abrir caminho até o ponto): só a evidência do antes,
+  // durante e depois. Carimbo, GPS e ponto seguem as mesmas regras da cava.
+  Acesso: ["Antes do acesso", "Durante o acesso", "Depois do acesso"],
 };

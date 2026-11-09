@@ -10,12 +10,13 @@ describe("tiposPermitidos", () => {
     expect(tiposPermitidos("Compressor")).toEqual(["Rompedor", "Cava Furada"]);
   });
 
-  it("Retroescavadeira vê os 4 tipos de terra, incluindo Limpeza de Cava", () => {
+  it("Retroescavadeira vê os 4 tipos de terra e o serviço de acesso", () => {
     expect(tiposPermitidos("Retroescavadeira")).toEqual([
       "Cava Normal",
       "Cava em Rocha",
       "Cava Iniciada",
       "Limpeza de Cava",
+      "Acesso",
     ]);
   });
 

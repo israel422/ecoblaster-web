@@ -260,6 +260,7 @@ const CORES_TIPO: Record<string, string> = {
   "Cava Iniciada": "#9334e6",
   "Cava Furada": "#12939a",
   "Limpeza de Cava": "#2f9e4b",
+  Acesso: "#0f3b3c",
 };
 
 function GraficoBarrasEmpilhadasPorTipo({ linhas }: { linhas: ObraPorTipo[] }) {

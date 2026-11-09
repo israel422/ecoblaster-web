@@ -13,12 +13,13 @@ export const TIPOS_CAVA: TipoCavaOpcao[] = [
   { id: "Cava Iniciada", emoji: "🚧" },
   { id: "Cava Furada", emoji: "🕳️" },
   { id: "Limpeza de Cava", emoji: "🧹" },
+  { id: "Acesso", emoji: "🛣️" },
 ];
 
 export const CATEGORIA_TIPOS: Record<Categoria, string[]> = {
   Blaster: ["Blaster"],
   Compressor: ["Rompedor", "Cava Furada"],
-  Retroescavadeira: ["Cava Normal", "Cava em Rocha", "Cava Iniciada", "Limpeza de Cava"],
+  Retroescavadeira: ["Cava Normal", "Cava em Rocha", "Cava Iniciada", "Limpeza de Cava", "Acesso"],
 };
 
 // Admin (categoria null) vê todos os tipos; operador vê só os da própria categoria.
