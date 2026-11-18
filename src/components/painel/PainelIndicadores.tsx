@@ -1244,12 +1244,135 @@ function AbaCavasTrado({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string; 
   );
 }
 
+// ---- Aba Rocha / Explosivo: tempo entre o apontamento na Programação, a ida da equipe e a conclusão ----
+interface Dificuldade {
+  mes: string;
+  obra: string;
+  tipo: "rocha" | "explosivo";
+  apontado: string;
+  ida: string | null;
+  operadorIda: string | null;
+  concluida: string | null;
+}
+
+// O Ecoblaster começou em maio/2026: antes disso não há registro de ida para comparar.
+const INICIO_ECOBLASTER = "2026-05-01";
+const NOMES_MES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const nomeMes = (m: string) => `${NOMES_MES[Number(m.slice(5, 7)) - 1]}/${m.slice(0, 4)}`;
+const hojeIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const diasEntre = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+const media = (v: number[]) => (v.length ? fmtMedia(v.reduce((s, x) => s + x, 0) / v.length) : "—");
+const ROTULO_TIPO = { rocha: "CV em rocha · Retro", explosivo: "Explosivo · Blaster" };
+
+function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string; dataFim: string; cpfAdmin: string }) {
+  const [lista, setLista] = useState<Dificuldade[] | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const [carregando, setCarregando] = useState(false);
+  const inicio = dataInicio || INICIO_ECOBLASTER;
+
+  async function carregar() {
+    setCarregando(true);
+    setErro(null);
+    const params = new URLSearchParams({ cpf: cpfAdmin, dataInicio: inicio });
+    if (dataFim) params.set("dataFim", dataFim);
+    const resp = await fetch(`/api/dificuldades?${params.toString()}`).catch(() => null);
+    const json = resp ? await resp.json().catch(() => null) : null;
+    if (!resp?.ok || !Array.isArray(json)) {
+      setErro(json?.erro ?? "Não consegui carregar a planilha de programação.");
+      setLista(null);
+    } else setLista(json);
+    setCarregando(false);
+  }
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- busca ao montar/trocar filtro, mesmo padrão das outras abas
+    carregar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inicio, dataFim, cpfAdmin]);
+
+  if (carregando) return <p className="ind-vazio">Lendo a planilha de programação...</p>;
+  if (erro) return <p className="ind-vazio" style={{ color: "#d93025" }}>{erro}</p>;
+  if (!lista) return null;
+  if (lista.length === 0) return <p className="ind-vazio">Nenhuma obra apontada com CV em rocha ou necessidade de explosivo no período.</p>;
+
+  const hoje = hojeIso();
+  const meses = Array.from(new Set(lista.map((d) => d.mes)));
+
+  return (
+    <>
+      <p className="ind-desc">
+        Programação (obras, sem as deletadas) com motivo CV EM ROCHA (vai o operador de Retro) ou NECESSIDADE DE EXPLOSIVO (vai o Blaster).
+        Ida = primeiro registro no Ecoblaster do operador certo naquela obra a partir do dia apontado. Concluída = primeiro dia com status CONCLUÍDA.
+        {!dataInicio && " Sem data inicial, começa em 01/05/2026 (início do Ecoblaster)."}
+      </p>
+      {meses.map((mes) => {
+        const L = lista.filter((d) => d.mes === mes);
+        const ida = (t: Dificuldade["tipo"]) => L.filter((d) => d.tipo === t && d.ida).map((d) => diasEntre(d.apontado, d.ida!));
+        const fim = L.filter((d) => d.concluida).map((d) => diasEntre(d.apontado, d.concluida!));
+        const aguardando = L.filter((d) => !d.ida && !d.concluida).length;
+        const obras = new Set(L.map((d) => d.obra)).size;
+        return (
+          <Secao key={mes} icone="calendario" titulo={`Rocha / Explosivo — ${nomeMes(mes)}`} extra={`${obras} obra(s)`}>
+            <div className="ind-kpis">
+              <Kpi icone="obra" valor={obras} rotulo="Obras com dificuldade" cor="#f08a1c" fundo="#fff6ec"
+                title={`${L.filter((d) => d.tipo === "rocha").length} CV em rocha · ${L.filter((d) => d.tipo === "explosivo").length} explosivo`} />
+              <Kpi icone="relogio" valor={media(ida("rocha"))} extra="dias" rotulo={`Até a Retro ir (${ida("rocha").length} de ${L.filter((d) => d.tipo === "rocha").length})`} cor="#1d7a4c" fundo="#eef8f0" />
+              <Kpi icone="relogio" valor={media(ida("explosivo"))} extra="dias" rotulo={`Até o Blaster ir (${ida("explosivo").length} de ${L.filter((d) => d.tipo === "explosivo").length})`} cor="#8e44e0" fundo="#f7f1fd" />
+              <Kpi icone="ok" valor={media(fim)} extra="dias" rotulo={`Até concluir a obra (${fim.length} de ${L.length})`} cor="#1aa3c4" fundo="#eff9fc" />
+              <Kpi icone="alerta" valor={aguardando} rotulo="Sem ida e sem conclusão" cor="#dc1f3a" fundo="#fdf2f3" alerta={aguardando > 0} />
+            </div>
+            <div className="ind-tabela">
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead>
+                  <tr>
+                    <th>Obra</th>
+                    <th>Dificuldade</th>
+                    <th>Apontado</th>
+                    <th>1ª ida</th>
+                    <th>Dias até ir</th>
+                    <th>Concluída</th>
+                    <th>Dias até concluir</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {L.map((d) => (
+                    <tr key={`${d.obra}-${d.tipo}`}>
+                      <td>{d.obra}</td>
+                      <td>{ROTULO_TIPO[d.tipo]}</td>
+                      <td>{formatarDataCurta(d.apontado)}</td>
+                      <td>{d.ida ? `${formatarDataCurta(d.ida)} · ${d.operadorIda}` : "—"}</td>
+                      <td>
+                        {d.ida ? diasEntre(d.apontado, d.ida) : d.concluida ? "—" : (
+                          <span style={{ color: "#d93025" }}>aguardando há {diasEntre(d.apontado, hoje)}</span>
+                        )}
+                      </td>
+                      <td>{d.concluida ? formatarDataCurta(d.concluida) : "—"}</td>
+                      <td>
+                        {d.concluida ? diasEntre(d.apontado, d.concluida) : (
+                          <span style={{ color: "#888" }}>em aberto há {diasEntre(d.apontado, hoje)}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Secao>
+        );
+      })}
+    </>
+  );
+}
+
 export default function PainelIndicadores({ cpfAdmin, onVoltar }: { cpfAdmin: string; onVoltar?: () => void }) {
   const [dataInicio, setDataInicio] = useState("");
   const [dataFim, setDataFim] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [lista, setLista] = useState<RegistroLinha[] | null>(null);
-  const [aba, setAba] = useState<"indicadores" | "frequencia" | "trado">("indicadores");
+  const [aba, setAba] = useState<"indicadores" | "frequencia" | "trado" | "dificuldades">("indicadores");
   const [funcionario, setFuncionario] = useState(""); // "" = todos
 
   async function buscar() {
@@ -1282,6 +1405,7 @@ export default function PainelIndicadores({ cpfAdmin, onVoltar }: { cpfAdmin: st
     ["indicadores", "Indicadores"],
     ["frequencia", "Frequência"],
     ["trado", "Trado"],
+    ["dificuldades", "Rocha / Explosivo"],
   ] as const;
   const operadoresIndicadores = listaVis.filter((r) => !OPERADORES_EXCLUIDOS_INDICADORES.includes(r.operador));
 
@@ -1342,8 +1466,9 @@ export default function PainelIndicadores({ cpfAdmin, onVoltar }: { cpfAdmin: st
       </div>
 
       {aba === "trado" && <AbaCavasTrado dataInicio={dataInicio} dataFim={dataFim} cpfAdmin={cpfAdmin} />}
+      {aba === "dificuldades" && <AbaDificuldades dataInicio={dataInicio} dataFim={dataFim} cpfAdmin={cpfAdmin} />}
 
-      {aba !== "trado" && carregando && <p className="ind-vazio">Carregando...</p>}
+      {aba !== "trado" && aba !== "dificuldades" && carregando && <p className="ind-vazio">Carregando...</p>}
 
       {lista && !carregando && aba === "frequencia" && (
         <TabelaFrequencia lista={listaVis} dataInicio={dataInicio} dataFim={dataFim} cpfAdmin={cpfAdmin} />
@@ -1437,7 +1562,7 @@ export default function PainelIndicadores({ cpfAdmin, onVoltar }: { cpfAdmin: st
         </>
       )}
 
-      {!lista && !carregando && aba !== "trado" && (
+      {!lista && !carregando && aba !== "trado" && aba !== "dificuldades" && (
         <p className="ind-vazio">Escolha um período (ou deixe em branco pra ver tudo) e toque em Buscar.</p>
       )}
     </div>
