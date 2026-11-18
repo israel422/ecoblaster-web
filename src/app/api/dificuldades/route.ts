@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db/client";
 import { registros } from "@/lib/db/schema";
 import { isAdmin, OPERADORES, OPERADORES_INATIVOS } from "@/lib/config/operadores";
+import { URL_CRONOGRAMA_CSV } from "@/lib/obras/coordenadaCronograma";
 
 // Indicador "Rocha / Explosivo" (Israel, 18/11/2026), lido da planilha de programação (aba PROGRAMAÇÃO):
 // - vale a linha com I (TIPO DE SERVIÇO) = OBRA e sem "SIM" em R (DELETADO);
@@ -9,11 +10,14 @@ import { isAdmin, OPERADORES, OPERADORES_INATIVOS } from "@/lib/config/operadore
 //   (e a variação digitada errada "NECESSIDADEDE EXPLOXIVO") — vai o Blaster;
 // - por mês (D = DATA), uma linha por obra e dificuldade: o primeiro dia apontado no mês;
 // - ida = primeiro registro no Ecoblaster dessa obra, a partir do dia apontado, de operador da categoria certa;
-// - conclusão = primeiro dia com E (STATUS) = CONCLUÍDA, a partir do dia apontado.
+// - conclusão = primeiro dia com E (STATUS) = CONCLUÍDA, a partir do dia apontado;
+// - base (PETROLINA / OURICURI / SERRA TALHADA) = coluna K (UTD) do Cronograma de Obras pelo número da obra;
+//   se a obra não estiver lá, vale a UTD mais comum do município (coluna Q da Programação × coluna J do Cronograma).
 const PLANILHA = process.env.PROGRAMACAO_ID || "1QeUT5egUh1RnUTTmfiC5wSPx88VDMazqncFR8sEslAE";
 const GID = process.env.PROGRAMACAO_GID || "1432323518";
 const URL_CSV = `https://docs.google.com/spreadsheets/d/${PLANILHA}/export?format=csv&gid=${GID}`;
-const COL = { obra: 1, data: 3, status: 4, motivo: 5, tipoServico: 8, deletado: 17 };
+const COL = { obra: 1, data: 3, status: 4, motivo: 5, tipoServico: 8, municipio: 16, deletado: 17 };
+const CRONO = { obra: 5, municipio: 9, utd: 10 }; // F, J, K
 
 type Tipo = "rocha" | "explosivo";
 const CATEGORIA: Record<Tipo, string> = { rocha: "Retroescavadeira", explosivo: "Blaster" };
@@ -58,11 +62,25 @@ function lerCsv(texto: string): string[][] {
 interface Dificuldade {
   mes: string; // aaaa-mm
   obra: string;
+  base: string;
+  municipio: string;
   tipo: Tipo;
   apontado: string;
   ida: string | null;
   operadorIda: string | null;
   concluida: string | null;
+}
+
+async function baixar(url: string, nome: string): Promise<string> {
+  try {
+    const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new Error(`Google respondeu ${r.status}`);
+    const texto = await r.text();
+    if (texto.trimStart().startsWith("<")) throw new Error("sem acesso por link");
+    return texto;
+  } catch (e) {
+    throw new Error(`Não consegui ler a planilha ${nome}: ${(e as Error).message}`);
+  }
 }
 
 export async function GET(req: Request) {
@@ -73,15 +91,33 @@ export async function GET(req: Request) {
   const dataInicio = searchParams.get("dataInicio") || "";
   const dataFim = searchParams.get("dataFim") || "";
 
-  let texto: string;
+  let texto: string, textoCrono: string;
   try {
-    const r = await fetch(URL_CSV, { cache: "no-store", signal: AbortSignal.timeout(30_000) });
-    if (!r.ok) throw new Error(`Google respondeu ${r.status}`);
-    texto = await r.text();
-    if (texto.trimStart().startsWith("<")) throw new Error("planilha sem acesso por link");
+    [texto, textoCrono] = await Promise.all([baixar(URL_CSV, "de programação"), baixar(URL_CRONOGRAMA_CSV, "Cronograma de Obras")]);
   } catch (e) {
-    return NextResponse.json({ erro: `Não consegui ler a planilha de programação: ${(e as Error).message}` }, { status: 502 });
+    return NextResponse.json({ erro: (e as Error).message }, { status: 502 });
   }
+
+  // Base de cada obra (UTD do Cronograma) e, de reserva, a UTD mais comum de cada município
+  const utdObra = new Map<string, string>();
+  const utdMunicipio = new Map<string, Map<string, number>>();
+  for (const l of lerCsv(textoCrono).slice(1)) {
+    const utd = semAcento(l[CRONO.utd] ?? "");
+    if (!utd) continue;
+    const obra = chave(l[CRONO.obra] ?? "");
+    if (obra) utdObra.set(obra, utd);
+    const mun = semAcento(l[CRONO.municipio] ?? "");
+    if (!mun) continue;
+    const c = utdMunicipio.get(mun) ?? new Map<string, number>();
+    c.set(utd, (c.get(utd) ?? 0) + 1);
+    utdMunicipio.set(mun, c);
+  }
+  const baseDe = (obra: string, municipio: string) => {
+    const porObra = utdObra.get(obra);
+    if (porObra) return porObra;
+    const c = utdMunicipio.get(municipio);
+    return c ? [...c.entries()].sort((a, b) => b[1] - a[1])[0][0] : "SEM BASE";
+  };
 
   const conclusoes = new Map<string, string[]>();
   const apontamentos = new Map<string, Dificuldade>();
@@ -102,7 +138,8 @@ export async function GET(req: Request) {
     const k = `${mes}|${obra}|${tipo}`;
     const atual = apontamentos.get(k);
     if (!atual || data < atual.apontado) {
-      apontamentos.set(k, { mes, obra, tipo, apontado: data, ida: null, operadorIda: null, concluida: null });
+      const municipio = semAcento(l[COL.municipio] ?? "");
+      apontamentos.set(k, { mes, obra, base: baseDe(obra, municipio), municipio, tipo, apontado: data, ida: null, operadorIda: null, concluida: null });
     }
   }
 

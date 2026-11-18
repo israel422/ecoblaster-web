@@ -8,7 +8,8 @@ import { neon } from "@neondatabase/serverless";
 // o app consulta essa cópia (não depende da planilha na hora da foto).
 const PLANILHA = process.env.CRONOGRAMA_ID || "15dvHw_RSdy-fovCuECMSe9CI3UYSNmUeyO7u-9qs9W0";
 const GID = process.env.CRONOGRAMA_GID || "1196101802";
-const URL_CSV = `https://docs.google.com/spreadsheets/d/${PLANILHA}/export?format=csv&gid=${GID}`;
+export const URL_CRONOGRAMA_CSV = `https://docs.google.com/spreadsheets/d/${PLANILHA}/export?format=csv&gid=${GID}`;
+const URL_CSV = URL_CRONOGRAMA_CSV;
 const COL_SAP = 5, COL_STATUS = 16, COL_LAT = 35, COL_LON = 36; // F, Q (STATUS PLANEJAMENTO), AJ, AK
 // Obra já pronta não precisa de coordenada de reserva (não vai ter mais foto de cava)
 const PRONTA = new Set(["NOTA ENCERRADA", "CONCLUÍDA", "CONCLUIDA", "ENERGIZADA"]);

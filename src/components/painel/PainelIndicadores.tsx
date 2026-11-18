@@ -1248,6 +1248,8 @@ function AbaCavasTrado({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string; 
 interface Dificuldade {
   mes: string;
   obra: string;
+  base: string;
+  municipio: string;
   tipo: "rocha" | "explosivo";
   apontado: string;
   ida: string | null;
@@ -1266,11 +1268,28 @@ const hojeIso = () => {
 const diasEntre = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 const media = (v: number[]) => (v.length ? fmtMedia(v.reduce((s, x) => s + x, 0) / v.length) : "—");
 const ROTULO_TIPO = { rocha: "CV em rocha · Retro", explosivo: "Explosivo · Blaster" };
+const BASES = ["PETROLINA", "OURICURI", "SERRA TALHADA"];
+const nomeBase = (b: string) => b.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+
+// Números de um conjunto de apontamentos (um mês, ou um mês de uma base)
+function resumoDificuldades(L: Dificuldade[]) {
+  const ida = (t: Dificuldade["tipo"]) => L.filter((d) => d.tipo === t && d.ida).map((d) => diasEntre(d.apontado, d.ida!));
+  return {
+    obras: new Set(L.map((d) => d.obra)).size,
+    rocha: L.filter((d) => d.tipo === "rocha").length,
+    explosivo: L.filter((d) => d.tipo === "explosivo").length,
+    idaRocha: ida("rocha"),
+    idaExplosivo: ida("explosivo"),
+    fim: L.filter((d) => d.concluida).map((d) => diasEntre(d.apontado, d.concluida!)),
+    aguardando: L.filter((d) => !d.ida && !d.concluida).length,
+  };
+}
 
 function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string; dataFim: string; cpfAdmin: string }) {
   const [lista, setLista] = useState<Dificuldade[] | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(false);
+  const [base, setBase] = useState(""); // "" = todas
   const inicio = dataInicio || INICIO_ECOBLASTER;
 
   async function carregar() {
@@ -1299,36 +1318,80 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
   if (lista.length === 0) return <p className="ind-vazio">Nenhuma obra apontada com CV em rocha ou necessidade de explosivo no período.</p>;
 
   const hoje = hojeIso();
-  const meses = Array.from(new Set(lista.map((d) => d.mes)));
+  const listaBase = lista.filter((d) => !base || d.base === base);
+  const meses = Array.from(new Set(listaBase.map((d) => d.mes)));
+  const outrasBases = Array.from(new Set(lista.map((d) => d.base))).filter((b) => !BASES.includes(b)).sort();
 
   return (
     <>
       <p className="ind-desc">
         Programação (obras, sem as deletadas) com motivo CV EM ROCHA (vai o operador de Retro) ou NECESSIDADE DE EXPLOSIVO (vai o Blaster).
         Ida = primeiro registro no Ecoblaster do operador certo naquela obra a partir do dia apontado. Concluída = primeiro dia com status CONCLUÍDA.
+        {" "}Base = UTD da obra no Cronograma de Obras.
         {!dataInicio && " Sem data inicial, começa em 01/05/2026 (início do Ecoblaster)."}
       </p>
+      <div className="ind-abas" style={{ marginBottom: 12 }}>
+        {["", ...BASES, ...outrasBases].map((b) => (
+          <button key={b || "todas"} type="button" className={base === b ? "on" : ""} onClick={() => setBase(b)}>
+            {b ? nomeBase(b) : "Todas as bases"}
+          </button>
+        ))}
+      </div>
+      {meses.length === 0 && <p className="ind-vazio">Nenhuma obra dessa base no período.</p>}
       {meses.map((mes) => {
-        const L = lista.filter((d) => d.mes === mes);
-        const ida = (t: Dificuldade["tipo"]) => L.filter((d) => d.tipo === t && d.ida).map((d) => diasEntre(d.apontado, d.ida!));
-        const fim = L.filter((d) => d.concluida).map((d) => diasEntre(d.apontado, d.concluida!));
-        const aguardando = L.filter((d) => !d.ida && !d.concluida).length;
-        const obras = new Set(L.map((d) => d.obra)).size;
+        const L = listaBase.filter((d) => d.mes === mes);
+        const r = resumoDificuldades(L);
+        const basesMes = [...BASES, ...outrasBases].filter((b) => lista.some((d) => d.mes === mes && d.base === b));
         return (
-          <Secao key={mes} icone="calendario" titulo={`Rocha / Explosivo — ${nomeMes(mes)}`} extra={`${obras} obra(s)`}>
+          <Secao key={mes} icone="calendario" titulo={`Rocha / Explosivo — ${nomeMes(mes)}${base ? ` · ${nomeBase(base)}` : ""}`} extra={`${r.obras} obra(s)`}>
             <div className="ind-kpis">
-              <Kpi icone="obra" valor={obras} rotulo="Obras com dificuldade" cor="#f08a1c" fundo="#fff6ec"
-                title={`${L.filter((d) => d.tipo === "rocha").length} CV em rocha · ${L.filter((d) => d.tipo === "explosivo").length} explosivo`} />
-              <Kpi icone="relogio" valor={media(ida("rocha"))} extra="dias" rotulo={`Até a Retro ir (${ida("rocha").length} de ${L.filter((d) => d.tipo === "rocha").length})`} cor="#1d7a4c" fundo="#eef8f0" />
-              <Kpi icone="relogio" valor={media(ida("explosivo"))} extra="dias" rotulo={`Até o Blaster ir (${ida("explosivo").length} de ${L.filter((d) => d.tipo === "explosivo").length})`} cor="#8e44e0" fundo="#f7f1fd" />
-              <Kpi icone="ok" valor={media(fim)} extra="dias" rotulo={`Até concluir a obra (${fim.length} de ${L.length})`} cor="#1aa3c4" fundo="#eff9fc" />
-              <Kpi icone="alerta" valor={aguardando} rotulo="Sem ida e sem conclusão" cor="#dc1f3a" fundo="#fdf2f3" alerta={aguardando > 0} />
+              <Kpi icone="obra" valor={r.obras} rotulo="Obras com dificuldade" cor="#f08a1c" fundo="#fff6ec" title={`${r.rocha} CV em rocha · ${r.explosivo} explosivo`} />
+              <Kpi icone="relogio" valor={media(r.idaRocha)} extra="dias" rotulo={`Até a Retro ir (${r.idaRocha.length} de ${r.rocha})`} cor="#1d7a4c" fundo="#eef8f0" />
+              <Kpi icone="relogio" valor={media(r.idaExplosivo)} extra="dias" rotulo={`Até o Blaster ir (${r.idaExplosivo.length} de ${r.explosivo})`} cor="#8e44e0" fundo="#f7f1fd" />
+              <Kpi icone="ok" valor={media(r.fim)} extra="dias" rotulo={`Até concluir a obra (${r.fim.length} de ${L.length})`} cor="#1aa3c4" fundo="#eff9fc" />
+              <Kpi icone="alerta" valor={r.aguardando} rotulo="Sem ida e sem conclusão" cor="#dc1f3a" fundo="#fdf2f3" alerta={r.aguardando > 0} />
             </div>
+            {!base && basesMes.length > 1 && (
+              <div className="ind-tabela" style={{ marginBottom: 12 }}>
+                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr>
+                      <th>Base</th>
+                      <th>Obras</th>
+                      <th>Dias até a Retro ir</th>
+                      <th>Dias até o Blaster ir</th>
+                      <th>Dias até concluir</th>
+                      <th>Sem ida e sem conclusão</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {basesMes.map((b) => {
+                      const rb = resumoDificuldades(L.filter((d) => d.base === b));
+                      return (
+                        <tr key={b}>
+                          <td>
+                            <button type="button" onClick={() => setBase(b)} style={{ border: "none", background: "none", padding: 0, color: "#1d7a4c", fontWeight: 600, cursor: "pointer" }}>
+                              {nomeBase(b)}
+                            </button>
+                          </td>
+                          <td>{rb.obras}</td>
+                          <td>{media(rb.idaRocha)} <small style={{ color: "#888" }}>({rb.idaRocha.length} de {rb.rocha})</small></td>
+                          <td>{media(rb.idaExplosivo)} <small style={{ color: "#888" }}>({rb.idaExplosivo.length} de {rb.explosivo})</small></td>
+                          <td>{media(rb.fim)} <small style={{ color: "#888" }}>({rb.fim.length} de {rb.rocha + rb.explosivo})</small></td>
+                          <td style={rb.aguardando ? { color: "#d93025", fontWeight: 600 } : undefined}>{rb.aguardando}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <div className="ind-tabela">
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr>
                     <th>Obra</th>
+                    <th>Base</th>
                     <th>Dificuldade</th>
                     <th>Apontado</th>
                     <th>1ª ida</th>
@@ -1341,6 +1404,7 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
                   {L.map((d) => (
                     <tr key={`${d.obra}-${d.tipo}`}>
                       <td>{d.obra}</td>
+                      <td title={d.municipio}>{nomeBase(d.base)}</td>
                       <td>{ROTULO_TIPO[d.tipo]}</td>
                       <td>{formatarDataCurta(d.apontado)}</td>
                       <td>{d.ida ? `${formatarDataCurta(d.ida)} · ${d.operadorIda}` : "—"}</td>
