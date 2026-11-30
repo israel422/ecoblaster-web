@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { TIPOS_CAVA } from "@/lib/config/tiposCava";
 import { OPERADORES, OPERADORES_EXCLUIDOS_INDICADORES } from "@/lib/config/operadores";
 import { MOTIVOS_JUSTIFICATIVA } from "@/lib/config/motivosJustificativa";
+import LancamentoKlc from "./LancamentoKlc";
 
 interface RegistroLinha {
   id: number;
@@ -44,6 +45,7 @@ const ICONES: Record<string, string> = {
   ok: "M22 11.1V12a10 10 0 1 1-5.9-9.1 M22 4 12 14l-3-3",
   trado: "M12 2v5 M8 7h8l-2 4h-4z M12 11v11 M10 14l4 2 M10 18l4 2",
   lista: "M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01",
+  valor: "M12 2v20 M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6",
 };
 
 function Ico({ nome }: { nome: keyof typeof ICONES }) {
@@ -1250,11 +1252,13 @@ interface Dificuldade {
   obra: string;
   base: string;
   municipio: string;
+  valor: number | null; // VALOR OBRA do Cronograma (mês do apontamento)
   tipo: "rocha" | "explosivo";
   apontado: string;
   ida: string | null;
   operadorIda: string | null;
   concluida: string | null;
+  justificativa: { texto: string; por: string } | null; // concluída sem nenhuma equipe de escavação ir
 }
 
 // O Ecoblaster começou em maio/2026: antes disso não há registro de ida para comparar.
@@ -1272,6 +1276,12 @@ const BASES = ["PETROLINA", "OURICURI", "SERRA TALHADA"];
 const nomeBase = (b: string) => b.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
 
 // Números de um conjunto de apontamentos (um mês, ou um mês de uma base)
+const fmtReal = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
+function somaPorObra(L: Dificuldade[], filtro: (obra: string) => boolean) {
+  const porObra = new Map(L.map((d) => [d.obra, d.valor ?? 0]));
+  return [...porObra].filter(([o]) => filtro(o)).reduce((s, [, v]) => s + v, 0);
+}
+
 function resumoDificuldades(L: Dificuldade[]) {
   const ida = (t: Dificuldade["tipo"]) => L.filter((d) => d.tipo === t && d.ida).map((d) => diasEntre(d.apontado, d.ida!));
   return {
@@ -1282,14 +1292,98 @@ function resumoDificuldades(L: Dificuldade[]) {
     idaExplosivo: ida("explosivo"),
     fim: L.filter((d) => d.concluida).map((d) => diasEntre(d.apontado, d.concluida!)),
     aguardando: L.filter((d) => !d.ida && !d.concluida).length,
+    semIda: L.filter((d) => !d.ida && d.concluida).length,
+    semIdaSemJustificativa: L.filter((d) => !d.ida && d.concluida && !d.justificativa).length,
+    // Valor conta cada obra uma vez (a mesma obra pode ter CV em rocha e explosivo no mês)
+    valor: somaPorObra(L, () => true),
+    valorAberto: somaPorObra(L, (o) => L.some((d) => d.obra === o && !d.concluida)),
   };
 }
 
-function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string; dataFim: string; cpfAdmin: string }) {
+// Obra com CV em rocha / explosivo CONCLUÍDA sem nenhuma equipe de escavação ir (sem Retro, Blaster ou KLC): o admin justifica.
+function JustificarSemIda({ d, cpfAdmin, onSalvo }: { d: Dificuldade; cpfAdmin: string; onSalvo: (j: Dificuldade["justificativa"]) => void }) {
+  const [editando, setEditando] = useState(false);
+  const [texto, setTexto] = useState(d.justificativa?.texto ?? "");
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState("");
+  const chave = { obra: d.obra, tipo: d.tipo, mes: d.mes };
+
+  async function salvar() {
+    setSalvando(true);
+    setErro("");
+    const r = await fetch("/api/dificuldades/justificativa", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cpf: cpfAdmin, ...chave, texto }),
+    }).catch(() => null);
+    const json = r ? await r.json().catch(() => null) : null;
+    setSalvando(false);
+    if (!r?.ok) return setErro(json?.erro ?? "Não consegui salvar.");
+    setEditando(false);
+    onSalvo({ texto: texto.trim(), por: "você" });
+  }
+
+  async function apagar() {
+    if (!confirm(`Apagar a justificativa da obra ${d.obra}?`)) return;
+    await fetch(`/api/dificuldades/justificativa?${new URLSearchParams({ cpf: cpfAdmin, ...chave })}`, { method: "DELETE" }).catch(() => null);
+    setTexto("");
+    onSalvo(null);
+  }
+
+  if (editando) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 220 }}>
+        <textarea
+          autoFocus
+          rows={2}
+          value={texto}
+          onChange={(e) => setTexto(e.target.value)}
+          placeholder="Por que concluiu sem a equipe de escavação ir?"
+          style={{ padding: 6, border: "1px solid #d0d7de", borderRadius: 6, fontSize: 13, fontFamily: "inherit" }}
+        />
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" className="ind-buscar" style={{ padding: "4px 10px", fontSize: 12 }} disabled={salvando || texto.trim().length < 3} onClick={salvar}>
+            {salvando ? "Salvando..." : "Salvar"}
+          </button>
+          <button type="button" onClick={() => { setEditando(false); setTexto(d.justificativa?.texto ?? ""); }} style={{ border: "none", background: "none", color: "#666", cursor: "pointer", fontSize: 12 }}>
+            Cancelar
+          </button>
+        </div>
+        {erro && <small style={{ color: "#d93025" }}>{erro}</small>}
+      </div>
+    );
+  }
+  if (d.justificativa) {
+    return (
+      <div style={{ fontSize: 13 }}>
+        <span style={{ color: "#b26a00", fontWeight: 600 }}>Concluída sem ida · justificada</span>
+        <div style={{ color: "#333" }}>{d.justificativa.texto}</div>
+        <small style={{ color: "#888" }}>
+          {d.justificativa.por} ·{" "}
+          <button type="button" onClick={() => setEditando(true)} style={{ border: "none", background: "none", padding: 0, color: "#1d7a4c", cursor: "pointer", fontSize: 12 }}>editar</button>
+          {" · "}
+          <button type="button" onClick={apagar} style={{ border: "none", background: "none", padding: 0, color: "#d93025", cursor: "pointer", fontSize: 12 }}>apagar</button>
+        </small>
+      </div>
+    );
+  }
+  return (
+    <div style={{ fontSize: 13 }}>
+      <span style={{ color: "#d93025", fontWeight: 600 }}>Concluída sem ida</span>{" "}
+      <button type="button" className="ind-buscar" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => setEditando(true)}>
+        Justificar
+      </button>
+    </div>
+  );
+}
+
+function AbaDificuldades({ dataInicio, dataFim, cpfAdmin, versao }: { dataInicio: string; dataFim: string; cpfAdmin: string; versao: number }) {
   const [lista, setLista] = useState<Dificuldade[] | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(false);
   const [base, setBase] = useState(""); // "" = todas
+  const [atualizadoEm, setAtualizadoEm] = useState("");
+  const [avisoPlanilha, setAvisoPlanilha] = useState(""); // Google lento: veio da cópia salva
   const inicio = dataInicio || INICIO_ECOBLASTER;
 
   async function carregar() {
@@ -1302,7 +1396,12 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
     if (!resp?.ok || !Array.isArray(json)) {
       setErro(json?.erro ?? "Não consegui carregar a planilha de programação.");
       setLista(null);
-    } else setLista(json);
+    } else {
+      setLista(json);
+      const aviso = resp.headers.get("X-Aviso-Planilha");
+      setAvisoPlanilha(aviso ? decodeURIComponent(aviso) : "");
+      setAtualizadoEm(new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }));
+    }
     setCarregando(false);
   }
 
@@ -1310,9 +1409,9 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
     // eslint-disable-next-line react-hooks/set-state-in-effect -- busca ao montar/trocar filtro, mesmo padrão das outras abas
     carregar();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inicio, dataFim, cpfAdmin]);
+  }, [inicio, dataFim, cpfAdmin, versao]);
 
-  if (carregando) return <p className="ind-vazio">Lendo a planilha de programação...</p>;
+  if (carregando) return <p className="ind-vazio">Lendo a Programação e o Cronograma de Obras...</p>;
   if (erro) return <p className="ind-vazio" style={{ color: "#d93025" }}>{erro}</p>;
   if (!lista) return null;
   if (lista.length === 0) return <p className="ind-vazio">Nenhuma obra apontada com CV em rocha ou necessidade de explosivo no período.</p>;
@@ -1329,7 +1428,13 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
         Ida = primeiro registro no Ecoblaster do operador certo naquela obra a partir do dia apontado. Concluída = primeiro dia com status CONCLUÍDA.
         {" "}Base = UTD da obra no Cronograma de Obras.
         {!dataInicio && " Sem data inicial, começa em 01/05/2026 (início do Ecoblaster)."}
+        {atualizadoEm && <b>{` Atualizado às ${atualizadoEm}.`}</b>}
       </p>
+      {avisoPlanilha && (
+        <p className="ind-desc" style={{ color: "#b26a00", background: "#fff6e5", borderRadius: 8, padding: "8px 12px" }}>
+          ⚠️ {avisoPlanilha}. Clique em Atualizar daqui a pouco para tentar de novo.
+        </p>
+      )}
       <div className="ind-abas" style={{ marginBottom: 12 }}>
         {["", ...BASES, ...outrasBases].map((b) => (
           <button key={b || "todas"} type="button" className={base === b ? "on" : ""} onClick={() => setBase(b)}>
@@ -1350,6 +1455,18 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
               <Kpi icone="relogio" valor={media(r.idaExplosivo)} extra="dias" rotulo={`Até o Blaster ir (${r.idaExplosivo.length} de ${r.explosivo})`} cor="#8e44e0" fundo="#f7f1fd" />
               <Kpi icone="ok" valor={media(r.fim)} extra="dias" rotulo={`Até concluir a obra (${r.fim.length} de ${L.length})`} cor="#1aa3c4" fundo="#eff9fc" />
               <Kpi icone="alerta" valor={r.aguardando} rotulo="Sem ida e sem conclusão" cor="#dc1f3a" fundo="#fdf2f3" alerta={r.aguardando > 0} />
+              <Kpi
+                icone="alerta"
+                valor={r.semIda}
+                extra={r.semIdaSemJustificativa ? `· ${r.semIdaSemJustificativa} sem justificativa` : r.semIda ? "· todas justificadas" : undefined}
+                rotulo="Concluídas sem ida"
+                cor="#b26a00"
+                fundo="#fff8e6"
+                alerta={r.semIdaSemJustificativa > 0}
+                title="Concluídas sem nenhuma equipe de escavação ir (Retro, Blaster ou KLC)"
+              />
+              <Kpi icone="valor" valor={fmtReal(r.valor)} rotulo="Valor das obras" cor="#1d7a4c" fundo="#eef8f0" title="VALOR OBRA do Cronograma de Obras, cada obra uma vez" />
+              <Kpi icone="valor" valor={fmtReal(r.valorAberto)} rotulo="Valor ainda não concluído" cor="#dc1f3a" fundo="#fdf2f3" alerta={r.valorAberto > 0} />
             </div>
             {!base && basesMes.length > 1 && (
               <div className="ind-tabela" style={{ marginBottom: 12 }}>
@@ -1358,10 +1475,13 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
                     <tr>
                       <th>Base</th>
                       <th>Obras</th>
+                      <th>Valor</th>
+                      <th>Não concluído</th>
                       <th>Dias até a Retro ir</th>
                       <th>Dias até o Blaster ir</th>
                       <th>Dias até concluir</th>
                       <th>Sem ida e sem conclusão</th>
+                      <th>Concluídas sem ida</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1375,10 +1495,16 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
                             </button>
                           </td>
                           <td>{rb.obras}</td>
+                          <td>{fmtReal(rb.valor)}</td>
+                          <td style={rb.valorAberto ? { color: "#d93025" } : undefined}>{fmtReal(rb.valorAberto)}</td>
                           <td>{media(rb.idaRocha)} <small style={{ color: "#888" }}>({rb.idaRocha.length} de {rb.rocha})</small></td>
                           <td>{media(rb.idaExplosivo)} <small style={{ color: "#888" }}>({rb.idaExplosivo.length} de {rb.explosivo})</small></td>
                           <td>{media(rb.fim)} <small style={{ color: "#888" }}>({rb.fim.length} de {rb.rocha + rb.explosivo})</small></td>
                           <td style={rb.aguardando ? { color: "#d93025", fontWeight: 600 } : undefined}>{rb.aguardando}</td>
+                          <td style={rb.semIdaSemJustificativa ? { color: "#d93025", fontWeight: 600 } : undefined}>
+                            {rb.semIda}
+                            {rb.semIdaSemJustificativa ? <small> ({rb.semIdaSemJustificativa} sem justificativa)</small> : null}
+                          </td>
                         </tr>
                       );
                     })}
@@ -1392,6 +1518,7 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
                   <tr>
                     <th>Obra</th>
                     <th>Base</th>
+                    <th>Valor</th>
                     <th>Dificuldade</th>
                     <th>Apontado</th>
                     <th>1ª ida</th>
@@ -1405,9 +1532,18 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin }: { dataInicio: string
                     <tr key={`${d.obra}-${d.tipo}`}>
                       <td>{d.obra}</td>
                       <td title={d.municipio}>{nomeBase(d.base)}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>{d.valor != null ? fmtReal(d.valor) : "—"}</td>
                       <td>{ROTULO_TIPO[d.tipo]}</td>
                       <td>{formatarDataCurta(d.apontado)}</td>
-                      <td>{d.ida ? `${formatarDataCurta(d.ida)} · ${d.operadorIda}` : "—"}</td>
+                      <td>
+                        {d.ida ? `${formatarDataCurta(d.ida)} · ${d.operadorIda}` : d.concluida ? (
+                          <JustificarSemIda
+                            d={d}
+                            cpfAdmin={cpfAdmin}
+                            onSalvo={(j) => setLista((l) => l && l.map((x) => (x.obra === d.obra && x.tipo === d.tipo && x.mes === d.mes ? { ...x, justificativa: j } : x)))}
+                          />
+                        ) : "—"}
+                      </td>
                       <td>
                         {d.ida ? diasEntre(d.apontado, d.ida) : d.concluida ? "—" : (
                           <span style={{ color: "#d93025" }}>aguardando há {diasEntre(d.apontado, hoje)}</span>
@@ -1438,6 +1574,7 @@ export default function PainelIndicadores({ cpfAdmin, onVoltar }: { cpfAdmin: st
   const [lista, setLista] = useState<RegistroLinha[] | null>(null);
   const [aba, setAba] = useState<"indicadores" | "frequencia" | "trado" | "dificuldades">("indicadores");
   const [funcionario, setFuncionario] = useState(""); // "" = todos
+  const [versaoKlc, setVersaoKlc] = useState(0); // muda no botão Atualizar ou ao lançar/apagar serviço da KLC: recarrega a aba Rocha / Explosivo
 
   async function buscar() {
     setCarregando(true);
@@ -1530,7 +1667,18 @@ export default function PainelIndicadores({ cpfAdmin, onVoltar }: { cpfAdmin: st
       </div>
 
       {aba === "trado" && <AbaCavasTrado dataInicio={dataInicio} dataFim={dataFim} cpfAdmin={cpfAdmin} />}
-      {aba === "dificuldades" && <AbaDificuldades dataInicio={dataInicio} dataFim={dataFim} cpfAdmin={cpfAdmin} />}
+      {aba === "dificuldades" && (
+        <>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+            <button type="button" className="ind-buscar" onClick={() => setVersaoKlc((v) => v + 1)} title="Lê de novo a Programação, o Cronograma de Obras e os registros do Ecoblaster">
+              <Ico nome="relogio" />
+              Atualizar
+            </button>
+          </div>
+          <LancamentoKlc cpfAdmin={cpfAdmin} dataInicio={dataInicio} dataFim={dataFim} onMudou={() => setVersaoKlc((v) => v + 1)} />
+          <AbaDificuldades dataInicio={dataInicio} dataFim={dataFim} cpfAdmin={cpfAdmin} versao={versaoKlc} />
+        </>
+      )}
 
       {aba !== "trado" && aba !== "dificuldades" && carregando && <p className="ind-vazio">Carregando...</p>}
 

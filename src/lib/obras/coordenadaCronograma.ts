@@ -1,4 +1,5 @@
 import { neon } from "@neondatabase/serverless";
+import { lerCsv, lerPlanilhaComCopia, type LeituraPlanilha } from "@/lib/planilhas/copiaPlanilha";
 
 // Coordenada de cada obra na planilha CRONOGRAMA DE OBRAS - CELPE (aba CONSTRUÇÃO, compartilhada
 // por link): F = SAP, AJ = latitude, AK = longitude. É o plano B quando a foto fica sem GPS —
@@ -9,8 +10,14 @@ import { neon } from "@neondatabase/serverless";
 const PLANILHA = process.env.CRONOGRAMA_ID || "15dvHw_RSdy-fovCuECMSe9CI3UYSNmUeyO7u-9qs9W0";
 const GID = process.env.CRONOGRAMA_GID || "1196101802";
 export const URL_CRONOGRAMA_CSV = `https://docs.google.com/spreadsheets/d/${PLANILHA}/export?format=csv&gid=${GID}`;
-const URL_CSV = URL_CRONOGRAMA_CSV;
 const COL_SAP = 5, COL_STATUS = 16, COL_LAT = 35, COL_LON = 36; // F, Q (STATUS PLANEJAMENTO), AJ, AK
+// Colunas guardadas na cópia de reserva: as daqui + A, J, K, P da aba Rocha / Explosivo
+const COLUNAS_COPIA = [0, 5, 9, 10, 15, 16, 35, 36];
+
+// Cronograma do Google, ou a última cópia salva se o Google demorar (ele às vezes passa de 2 min)
+// usarCopiaAteMin: aceita a cópia salva há menos de X minutos sem nem chamar o Google (o cron passa 0).
+export const lerCronograma = (timeoutMs = 25_000, usarCopiaAteMin = 0): Promise<LeituraPlanilha> =>
+  lerPlanilhaComCopia("Cronograma de Obras", URL_CRONOGRAMA_CSV, COLUNAS_COPIA, { timeoutMs, minLinhas: 100, usarCopiaAteMin });
 // Obra já pronta não precisa de coordenada de reserva (não vai ter mais foto de cava)
 const PRONTA = new Set(["NOTA ENCERRADA", "CONCLUÍDA", "CONCLUIDA", "ENERGIZADA"]);
 const VELHA_HORAS = 36; // cópia mais velha que isso (cron falhou): atualiza na hora
@@ -32,11 +39,8 @@ export const chaveObra = (codigo: string) => codigo.replace(/\D/g, "").replace(/
 
 // ativas: uma linha por obra (a que tem coordenada), sem as obras prontas — é o que vai para o banco.
 // todas: inclui as prontas — só para consulta pontual, se uma obra recém-encerrada ainda tiver foto.
-async function lerPlanilha(): Promise<{ ativas: Map<string, [number, number]>; todas: Map<string, [number, number]> }> {
-  const r = await fetch(URL_CSV, { cache: "no-store", signal: AbortSignal.timeout(25_000) });
-  if (!r.ok) throw new Error(`Google respondeu ${r.status}`);
-  const texto = await r.text();
-  if (texto.trimStart().startsWith("<")) throw new Error("cronograma sem acesso por link");
+async function lerPlanilha(timeoutMs?: number): Promise<{ ativas: Map<string, [number, number]>; todas: Map<string, [number, number]>; copiaDe: string | null }> {
+  const { texto, copiaDe } = await lerCronograma(timeoutMs);
   const todas = new Map<string, [number, number]>();
   const prontas = new Set<string>();
   for (const l of lerCsv(texto).slice(1)) {
@@ -50,7 +54,7 @@ async function lerPlanilha(): Promise<{ ativas: Map<string, [number, number]>; t
     if (!todas.has(sap)) todas.set(sap, [lat, lon]);
   }
   const ativas = new Map([...todas].filter(([sap]) => !prontas.has(sap)));
-  return { ativas, todas };
+  return { ativas, todas, copiaDe };
 }
 
 // Cópia em memória da planilha inteira (1 h), para a consulta pontual de obra pronta
@@ -61,9 +65,11 @@ async function coordenadaDeObraPronta(sap: string): Promise<[number, number] | u
 }
 
 // Copia a planilha para o banco (substitui a lista inteira). Usado pelo cron das 5h.
-export async function atualizarCoordenadas(): Promise<{ obras: number }> {
+// O cron espera o Google por mais tempo; se mesmo assim só vier a cópia, mantém a lista que já está no banco.
+export async function atualizarCoordenadas(timeoutMs?: number): Promise<{ obras: number }> {
   await garantirTabela();
-  const { ativas: mapa, todas } = await lerPlanilha();
+  const { ativas: mapa, todas, copiaDe } = await lerPlanilha(timeoutMs);
+  if (copiaDe) throw new Error(`Google não respondeu; coordenadas mantidas (cópia da planilha de ${copiaDe})`);
   if (todas.size < 100) throw new Error(`cronograma veio com só ${todas.size} obras — cópia mantida`);
   const codigos = [...mapa.keys()];
   const lats = codigos.map((c) => mapa.get(c)![0]);
@@ -109,27 +115,6 @@ export async function todasCoordenadas(): Promise<{ em: string | null; obras: Re
   const obras: Record<string, [number, number]> = {};
   for (const l of linhas) obras[l.codigo] = [Math.round(Number(l.lat) * 1e6) / 1e6, Math.round(Number(l.lon) * 1e6) / 1e6];
   return { em: linhas[0]?.atualizado_em ? new Date(linhas[0].atualizado_em).toISOString() : null, obras };
-}
-
-// CSV simples com aspas (padrão do export do Google)
-function lerCsv(texto: string): string[][] {
-  const linhas: string[][] = [];
-  let campo = "", linha: string[] = [], aspas = false;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto[i];
-    if (aspas) {
-      if (c === '"' && texto[i + 1] === '"') { campo += '"'; i++; }
-      else if (c === '"') aspas = false;
-      else campo += c;
-    } else if (c === '"') aspas = true;
-    else if (c === ",") { linha.push(campo); campo = ""; }
-    else if (c === "\n" || c === "\r") {
-      if (c === "\r" && texto[i + 1] === "\n") i++;
-      linha.push(campo); linhas.push(linha); linha = []; campo = "";
-    } else campo += c;
-  }
-  if (campo || linha.length) { linha.push(campo); linhas.push(linha); }
-  return linhas;
 }
 
 export const MOTIVO_GPS: Record<string, string> = {

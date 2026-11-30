@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db/client";
 import { registros } from "@/lib/db/schema";
 import { isAdmin, OPERADORES, OPERADORES_INATIVOS } from "@/lib/config/operadores";
-import { URL_CRONOGRAMA_CSV } from "@/lib/obras/coordenadaCronograma";
+import { lerCronograma } from "@/lib/obras/coordenadaCronograma";
+import { lerCsv, lerPlanilhaComCopia } from "@/lib/planilhas/copiaPlanilha";
+
+export const maxDuration = 60;
+import { listarServicosTerceiros } from "@/lib/terceiros/servicosTerceiros";
+import { listarJustificativasDificuldade } from "@/lib/dificuldades/justificativasDificuldade";
 
 // Indicador "Rocha / Explosivo" (Israel, 18/11/2026), lido da planilha de programação (aba PROGRAMAÇÃO):
 // - vale a linha com I (TIPO DE SERVIÇO) = OBRA e sem "SIM" em R (DELETADO);
@@ -17,7 +22,11 @@ const PLANILHA = process.env.PROGRAMACAO_ID || "1QeUT5egUh1RnUTTmfiC5wSPx88VDMaz
 const GID = process.env.PROGRAMACAO_GID || "1432323518";
 const URL_CSV = `https://docs.google.com/spreadsheets/d/${PLANILHA}/export?format=csv&gid=${GID}`;
 const COL = { obra: 1, data: 3, status: 4, motivo: 5, tipoServico: 8, municipio: 16, deletado: 17 };
-const CRONO = { obra: 5, municipio: 9, utd: 10 }; // F, J, K
+// Valor da obra = coluna P (VALOR OBRA) do Cronograma. A obra se repete uma vez por mês de carteira (coluna A = início do mês)
+// e o valor muda entre os meses: vale o do mesmo mês do apontamento; se não tiver (ou for 0), o mais recente acima de zero.
+const CRONO = { mesCarteira: 0, obra: 5, municipio: 9, utd: 10, valor: 15 }; // A, F, J, K, P
+// "48.702,03" → 48702.03
+const numeroBr = (s: string) => Number(s.replace(/[^\d,-]/g, "").replace(",", ".")) || 0;
 
 type Tipo = "rocha" | "explosivo";
 const CATEGORIA: Record<Tipo, string> = { rocha: "Retroescavadeira", explosivo: "Blaster" };
@@ -38,49 +47,17 @@ function iso(d: string): string | null {
   return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
 }
 
-// CSV com aspas (campos com vírgula e quebra de linha)
-function lerCsv(texto: string): string[][] {
-  const linhas: string[][] = [];
-  let linha: string[] = [], campo = "", aspas = false;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto[i];
-    if (aspas) {
-      if (c === '"') {
-        if (texto[i + 1] === '"') { campo += '"'; i++; } else aspas = false;
-      } else campo += c;
-    } else if (c === '"') aspas = true;
-    else if (c === ",") { linha.push(campo); campo = ""; }
-    else if (c === "\n" || c === "\r") {
-      if (c === "\r" && texto[i + 1] === "\n") i++;
-      linha.push(campo); linhas.push(linha); linha = []; campo = "";
-    } else campo += c;
-  }
-  if (campo || linha.length) { linha.push(campo); linhas.push(linha); }
-  return linhas;
-}
-
 interface Dificuldade {
   mes: string; // aaaa-mm
   obra: string;
   base: string;
   municipio: string;
+  valor: number | null;
   tipo: Tipo;
   apontado: string;
   ida: string | null;
   operadorIda: string | null;
   concluida: string | null;
-}
-
-async function baixar(url: string, nome: string): Promise<string> {
-  try {
-    const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(30_000) });
-    if (!r.ok) throw new Error(`Google respondeu ${r.status}`);
-    const texto = await r.text();
-    if (texto.trimStart().startsWith("<")) throw new Error("sem acesso por link");
-    return texto;
-  } catch (e) {
-    throw new Error(`Não consegui ler a planilha ${nome}: ${(e as Error).message}`);
-  }
 }
 
 export async function GET(req: Request) {
@@ -91,9 +68,19 @@ export async function GET(req: Request) {
   const dataInicio = searchParams.get("dataInicio") || "";
   const dataFim = searchParams.get("dataFim") || "";
 
+  // Google lento ou fora: usa a última cópia salva de cada planilha e avisa na tela de quando ela é
   let texto: string, textoCrono: string;
+  const avisos: string[] = [];
   try {
-    [texto, textoCrono] = await Promise.all([baixar(URL_CSV, "de programação"), baixar(URL_CRONOGRAMA_CSV, "Cronograma de Obras")]);
+    const [prog, crono] = await Promise.all([
+      lerPlanilhaComCopia("Programação", URL_CSV, Object.values(COL)),
+      lerCronograma(20_000, 6 * 60), // o Cronograma muda pouco no dia: cópia de até 6 h vale, sem esperar o Google
+    ]);
+    texto = prog.texto;
+    textoCrono = crono.texto;
+    for (const [nome, l] of [["Programação", prog], ["Cronograma de Obras", crono]] as const) {
+      if (l.copiaDe) avisos.push(`${nome}: ${l.falha}; usei a cópia de ${new Date(l.copiaDe).toLocaleString("pt-BR", { timeZone: "America/Recife", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`);
+    }
   } catch (e) {
     return NextResponse.json({ erro: (e as Error).message }, { status: 502 });
   }
@@ -101,10 +88,18 @@ export async function GET(req: Request) {
   // Base de cada obra (UTD do Cronograma) e, de reserva, a UTD mais comum de cada município
   const utdObra = new Map<string, string>();
   const utdMunicipio = new Map<string, Map<string, number>>();
+  const valores = new Map<string, { mes: string; valor: number }[]>(); // obra → valor em cada mês de carteira (só > 0)
   for (const l of lerCsv(textoCrono).slice(1)) {
+    const obra = chave(l[CRONO.obra] ?? "");
+    const valor = numeroBr(l[CRONO.valor] ?? "");
+    const mesCarteira = iso(l[CRONO.mesCarteira] ?? "")?.slice(0, 7);
+    if (obra && valor > 0 && mesCarteira) {
+      const v = valores.get(obra) ?? [];
+      v.push({ mes: mesCarteira, valor });
+      valores.set(obra, v);
+    }
     const utd = semAcento(l[CRONO.utd] ?? "");
     if (!utd) continue;
-    const obra = chave(l[CRONO.obra] ?? "");
     if (obra) utdObra.set(obra, utd);
     const mun = semAcento(l[CRONO.municipio] ?? "");
     if (!mun) continue;
@@ -117,6 +112,11 @@ export async function GET(req: Request) {
     if (porObra) return porObra;
     const c = utdMunicipio.get(municipio);
     return c ? [...c.entries()].sort((a, b) => b[1] - a[1])[0][0] : "SEM BASE";
+  };
+  const valorDe = (obra: string, mes: string) => {
+    const v = valores.get(obra);
+    if (!v?.length) return null;
+    return (v.find((x) => x.mes === mes) ?? [...v].sort((a, b) => b.mes.localeCompare(a.mes))[0]).valor;
   };
 
   const conclusoes = new Map<string, string[]>();
@@ -139,7 +139,7 @@ export async function GET(req: Request) {
     const atual = apontamentos.get(k);
     if (!atual || data < atual.apontado) {
       const municipio = semAcento(l[COL.municipio] ?? "");
-      apontamentos.set(k, { mes, obra, base: baseDe(obra, municipio), municipio, tipo, apontado: data, ida: null, operadorIda: null, concluida: null });
+      apontamentos.set(k, { mes, obra, base: baseDe(obra, municipio), municipio, valor: valorDe(obra, mes), tipo, apontado: data, ida: null, operadorIda: null, concluida: null });
     }
   }
 
@@ -155,14 +155,31 @@ export async function GET(req: Request) {
     lista.push({ data: r.data, operador: r.operador });
     idas.set(k, lista);
   }
+  // Serviço da KLC (lançado à mão pelo admin) conta como ida para rocha e para explosivo
+  for (const s of await listarServicosTerceiros()) {
+    for (const cat of Object.values(CATEGORIA)) {
+      const k = `${chave(s.obra)}|${cat}`;
+      const lista = idas.get(k) ?? [];
+      lista.push({ data: s.data, operador: `${s.empresa} (${s.cavas} cava${s.cavas > 1 ? "s" : ""})` });
+      idas.set(k, lista);
+    }
+  }
+
+  // Justificativa de obra concluída sem nenhuma equipe de escavação ir
+  const justificativas = new Map((await listarJustificativasDificuldade()).map((j) => [`${j.obra}|${j.tipo}|${j.mes}`, j]));
 
   const lista = [...apontamentos.values()].map((d) => {
     const ida = (idas.get(`${d.obra}|${CATEGORIA[d.tipo]}`) ?? [])
       .filter((x) => x.data >= d.apontado)
       .sort((a, b) => a.data.localeCompare(b.data))[0];
     const fim = (conclusoes.get(d.obra) ?? []).filter((x) => x >= d.apontado).sort()[0];
-    return { ...d, ida: ida?.data ?? null, operadorIda: ida?.operador ?? null, concluida: fim ?? null };
+    const j = justificativas.get(`${d.obra}|${d.tipo}|${d.mes}`);
+    return {
+      ...d, ida: ida?.data ?? null, operadorIda: ida?.operador ?? null, concluida: fim ?? null,
+      justificativa: j ? { texto: j.texto, por: j.criadoPor } : null,
+    };
   });
   lista.sort((a, b) => b.mes.localeCompare(a.mes) || a.apontado.localeCompare(b.apontado) || a.obra.localeCompare(b.obra));
-  return NextResponse.json(lista);
+  // continua sendo uma lista (o formato que a tela já lê); o aviso de cópia vai no cabeçalho
+  return NextResponse.json(lista, avisos.length ? { headers: { "X-Aviso-Planilha": encodeURIComponent(avisos.join(" · ")) } } : undefined);
 }
