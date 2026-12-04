@@ -119,8 +119,9 @@ export async function GET(req: Request) {
     return (v.find((x) => x.mes === mes) ?? [...v].sort((a, b) => b.mes.localeCompare(a.mes))[0]).valor;
   };
 
+  // Todas as marcações (sem filtro de data) e as conclusões de cada obra
   const conclusoes = new Map<string, string[]>();
-  const apontamentos = new Map<string, Dificuldade>();
+  const marcacoes = new Map<string, { data: string; municipio: string }[]>(); // obra|tipo → marcações
   for (const l of lerCsv(texto).slice(1)) {
     if (semAcento(l[COL.tipoServico] ?? "") !== "OBRA" || semAcento(l[COL.deletado] ?? "") === "SIM") continue;
     const data = iso(l[COL.data] ?? "");
@@ -133,13 +134,34 @@ export async function GET(req: Request) {
     }
     const tipo = tipoDoMotivo(l[COL.motivo] ?? "");
     if (!tipo) continue;
-    if ((dataInicio && data < dataInicio) || (dataFim && data > dataFim)) continue;
-    const mes = data.slice(0, 7);
-    const k = `${mes}|${obra}|${tipo}`;
-    const atual = apontamentos.get(k);
-    if (!atual || data < atual.apontado) {
-      const municipio = semAcento(l[COL.municipio] ?? "");
-      apontamentos.set(k, { mes, obra, base: baseDe(obra, municipio), municipio, valor: valorDe(obra, mes), tipo, apontado: data, ida: null, operadorIda: null, concluida: null });
+    const k = `${obra}|${tipo}`;
+    const lista = marcacoes.get(k) ?? [];
+    lista.push({ data, municipio: semAcento(l[COL.municipio] ?? "") });
+    marcacoes.set(k, lista);
+  }
+
+  // Israel, 04/12/2026: o relógio começa na PRIMEIRA vez que a obra foi marcada com rocha/explosivo e só zera
+  // quando ela é concluída. Remarcar não reinicia a contagem. O filtro de datas só escolhe quais obras aparecem
+  // (as que tiveram marcação no período); o mês da tela é o da primeira marcação dentro do período.
+  const apontamentos: (Dificuldade & { remarcacoes: number })[] = [];
+  for (const [k, lista] of marcacoes) {
+    const [obra, tipo] = k.split("|") as [string, Tipo];
+    const datas = [...new Set(lista.map((x) => x.data))].sort();
+    const fins = (conclusoes.get(obra) ?? []).slice().sort();
+    let i = 0;
+    while (i < datas.length) {
+      const inicio = datas[i];
+      const fim = fins.find((f) => f >= inicio) ?? null;
+      const doEpisodio = datas.filter((d) => d >= inicio && (!fim || d <= fim));
+      i += doEpisodio.length;
+      const noPeriodo = doEpisodio.filter((d) => (!dataInicio || d >= dataInicio) && (!dataFim || d <= dataFim));
+      if (!noPeriodo.length) continue;
+      const mes = noPeriodo[0].slice(0, 7);
+      const municipio = lista.find((x) => x.data === inicio)?.municipio ?? "";
+      apontamentos.push({
+        mes, obra, base: baseDe(obra, municipio), municipio, valor: valorDe(obra, mes), tipo,
+        apontado: inicio, ida: null, operadorIda: null, concluida: fim, remarcacoes: doEpisodio.length - 1,
+      });
     }
   }
 

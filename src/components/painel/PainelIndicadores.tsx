@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { TIPOS_CAVA } from "@/lib/config/tiposCava";
 import { OPERADORES, OPERADORES_EXCLUIDOS_INDICADORES } from "@/lib/config/operadores";
 import { MOTIVOS_JUSTIFICATIVA } from "@/lib/config/motivosJustificativa";
@@ -363,6 +363,10 @@ const CORES_MOTIVO: Record<string, string> = {
   "Manutenção de equipamento": "#795548",
   "Deslocamento entre obras": "#e8710a",
   "Sem obra disponível": "#5d6f6c",
+  Empréstimo: "#3949ab",
+  Treinamento: "#c2185b",
+  "Aguardando liberação da obra": "#f9a825",
+  "Problema no celular / app": "#455a64",
 };
 
 interface MotivosPorOperador {
@@ -1259,6 +1263,7 @@ interface Dificuldade {
   operadorIda: string | null;
   concluida: string | null;
   justificativa: { texto: string; por: string } | null; // concluída sem nenhuma equipe de escavação ir
+  remarcacoes?: number; // quantas vezes foi marcada de novo antes de concluir (o relógio não reinicia)
 }
 
 // O Ecoblaster começou em maio/2026: antes disso não há registro de ida para comparar.
@@ -1271,7 +1276,6 @@ const hojeIso = () => {
 };
 const diasEntre = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 const media = (v: number[]) => (v.length ? fmtMedia(v.reduce((s, x) => s + x, 0) / v.length) : "—");
-const ROTULO_TIPO = { rocha: "CV em rocha · Retro", explosivo: "Explosivo · Blaster" };
 const BASES = ["PETROLINA", "OURICURI", "SERRA TALHADA"];
 const nomeBase = (b: string) => b.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
 
@@ -1281,6 +1285,17 @@ function somaPorObra(L: Dificuldade[], filtro: (obra: string) => boolean) {
   const porObra = new Map(L.map((d) => [d.obra, d.valor ?? 0]));
   return [...porObra].filter(([o]) => filtro(o)).reduce((s, [, v]) => s + v, 0);
 }
+
+// Situação de cada obra marcada: é por ela que a aba se organiza.
+type Situacao = "esperando" | "semEquipe" | "andamento" | "concluida";
+const situacaoDe = (d: Dificuldade): Situacao => (!d.concluida ? (d.ida ? "andamento" : "esperando") : d.ida ? "concluida" : "semEquipe");
+const SITUACOES: { id: Situacao; titulo: string; explica: string; cor: string; fundo: string; icone: keyof typeof ICONES }[] = [
+  { id: "esperando", titulo: "Esperando a equipe", explica: "Ninguém foi ainda e a obra não foi concluída", cor: "#d93025", fundo: "#fdf2f3", icone: "alerta" },
+  { id: "andamento", titulo: "Equipe foi, falta concluir", explica: "A Retro / Blaster já foi, a obra segue aberta", cor: "#1a73c4", fundo: "#eef5fc", icone: "relogio" },
+  { id: "concluida", titulo: "Concluídas", explica: "A equipe foi e a obra foi concluída", cor: "#1d7a4c", fundo: "#eef8f0", icone: "ok" },
+  { id: "semEquipe", titulo: "Concluídas sem a equipe ir", explica: "Sem registro da Retro, Blaster ou KLC: precisa justificar", cor: "#b26a00", fundo: "#fff8e6", icone: "alerta" },
+];
+const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 
 function resumoDificuldades(L: Dificuldade[]) {
   const ida = (t: Dificuldade["tipo"]) => L.filter((d) => d.tipo === t && d.ida).map((d) => diasEntre(d.apontado, d.ida!));
@@ -1356,7 +1371,7 @@ function JustificarSemIda({ d, cpfAdmin, onSalvo }: { d: Dificuldade; cpfAdmin: 
   if (d.justificativa) {
     return (
       <div style={{ fontSize: 13 }}>
-        <span style={{ color: "#b26a00", fontWeight: 600 }}>Concluída sem ida · justificada</span>
+        <span style={{ color: "#b26a00", fontWeight: 600 }}>Ninguém foi · justificado</span>
         <div style={{ color: "#333" }}>{d.justificativa.texto}</div>
         <small style={{ color: "#888" }}>
           {d.justificativa.por} ·{" "}
@@ -1369,7 +1384,7 @@ function JustificarSemIda({ d, cpfAdmin, onSalvo }: { d: Dificuldade; cpfAdmin: 
   }
   return (
     <div style={{ fontSize: 13 }}>
-      <span style={{ color: "#d93025", fontWeight: 600 }}>Concluída sem ida</span>{" "}
+      <span style={{ color: "#d93025", fontWeight: 600 }}>Ninguém foi</span>{" "}
       <button type="button" className="ind-buscar" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => setEditando(true)}>
         Justificar
       </button>
@@ -1424,10 +1439,10 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin, versao }: { dataInicio
   return (
     <>
       <p className="ind-desc">
-        Programação (obras, sem as deletadas) com motivo CV EM ROCHA (vai o operador de Retro) ou NECESSIDADE DE EXPLOSIVO (vai o Blaster).
-        Ida = primeiro registro no Ecoblaster do operador certo naquela obra a partir do dia apontado. Concluída = primeiro dia com status CONCLUÍDA.
-        {" "}Base = UTD da obra no Cronograma de Obras.
-        {!dataInicio && " Sem data inicial, começa em 01/05/2026 (início do Ecoblaster)."}
+        Obras que a Programação marcou como <b>CV em rocha</b> (quem vai é a Retro) ou <b>necessidade de explosivo</b> (quem vai é o Blaster).
+        A tela responde: a equipe já foi? A obra já foi concluída? Quanto tempo levou?
+        {" "}O tempo conta da <b>primeira vez</b> que a obra foi marcada; remarcar não zera a contagem, só a conclusão.
+        {!dataInicio && " Começa em 01/05/2026 (início do Ecoblaster)."}
         {atualizadoEm && <b>{` Atualizado às ${atualizadoEm}.`}</b>}
       </p>
       {avisoPlanilha && (
@@ -1448,45 +1463,63 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin, versao }: { dataInicio
         const r = resumoDificuldades(L);
         const basesMes = [...BASES, ...outrasBases].filter((b) => lista.some((d) => d.mes === mes && d.base === b));
         return (
-          <Secao key={mes} icone="calendario" titulo={`Rocha / Explosivo — ${nomeMes(mes)}${base ? ` · ${nomeBase(base)}` : ""}`} extra={`${r.obras} obra(s)`}>
+          <Secao
+            key={mes}
+            icone="calendario"
+            titulo={`Rocha / Explosivo — ${nomeMes(mes)}${base ? ` · ${nomeBase(base)}` : ""}`}
+            extra={L.length === r.obras ? plural(r.obras, "obra marcada", "obras marcadas") : `${r.obras} obras · ${L.length} marcações (tem obra com rocha e explosivo)`}
+          >
+            {/* 1) Em que pé está cada obra */}
             <div className="ind-kpis">
-              <Kpi icone="obra" valor={r.obras} rotulo="Obras com dificuldade" cor="#f08a1c" fundo="#fff6ec" title={`${r.rocha} CV em rocha · ${r.explosivo} explosivo`} />
-              <Kpi icone="relogio" valor={media(r.idaRocha)} extra="dias" rotulo={`Até a Retro ir (${r.idaRocha.length} de ${r.rocha})`} cor="#1d7a4c" fundo="#eef8f0" />
-              <Kpi icone="relogio" valor={media(r.idaExplosivo)} extra="dias" rotulo={`Até o Blaster ir (${r.idaExplosivo.length} de ${r.explosivo})`} cor="#8e44e0" fundo="#f7f1fd" />
-              <Kpi icone="ok" valor={media(r.fim)} extra="dias" rotulo={`Até concluir a obra (${r.fim.length} de ${L.length})`} cor="#1aa3c4" fundo="#eff9fc" />
-              <Kpi icone="alerta" valor={r.aguardando} rotulo="Sem ida e sem conclusão" cor="#dc1f3a" fundo="#fdf2f3" alerta={r.aguardando > 0} />
-              <Kpi
-                icone="alerta"
-                valor={r.semIda}
-                extra={r.semIdaSemJustificativa ? `· ${r.semIdaSemJustificativa} sem justificativa` : r.semIda ? "· todas justificadas" : undefined}
-                rotulo="Concluídas sem ida"
-                cor="#b26a00"
-                fundo="#fff8e6"
-                alerta={r.semIdaSemJustificativa > 0}
-                title="Concluídas sem nenhuma equipe de escavação ir (Retro, Blaster ou KLC)"
-              />
-              <Kpi icone="valor" valor={fmtReal(r.valor)} rotulo="Valor das obras" cor="#1d7a4c" fundo="#eef8f0" title="VALOR OBRA do Cronograma de Obras, cada obra uma vez" />
-              <Kpi icone="valor" valor={fmtReal(r.valorAberto)} rotulo="Valor ainda não concluído" cor="#dc1f3a" fundo="#fdf2f3" alerta={r.valorAberto > 0} />
+              {SITUACOES.map((s) => {
+                const G = L.filter((d) => situacaoDe(d) === s.id);
+                const semJust = s.id === "semEquipe" ? G.filter((d) => !d.justificativa).length : 0;
+                return (
+                  <Kpi
+                    key={s.id}
+                    icone={s.icone}
+                    valor={G.length}
+                    extra={s.id === "semEquipe" && G.length ? (semJust ? `· ${semJust} a justificar` : "· justificadas") : undefined}
+                    rotulo={`${s.titulo} · ${fmtReal(somaPorObra(G, () => true))}`}
+                    cor={s.cor}
+                    fundo={s.fundo}
+                    alerta={(s.id === "esperando" && G.length > 0) || semJust > 0}
+                    title={s.explica}
+                  />
+                );
+              })}
             </div>
+
+            {/* 2) Quanto tempo leva, em frase */}
+            <div className="ind-desc" style={{ background: "#f6f8f7", borderRadius: 10, padding: "10px 14px", lineHeight: 1.7 }}>
+              <b>Tempo médio, contando do dia em que a obra foi marcada na Programação:</b>
+              <div>🚜 A <b>Retro</b> chegou em <b>{media(r.idaRocha)} dias</b> <small style={{ color: "#777" }}>(foi em {r.idaRocha.length} de {plural(r.rocha, "obra de rocha", "obras de rocha")})</small></div>
+              <div>💥 O <b>Blaster</b> chegou em <b>{media(r.idaExplosivo)} dias</b> <small style={{ color: "#777" }}>(foi em {r.idaExplosivo.length} de {plural(r.explosivo, "obra de explosivo", "obras de explosivo")})</small></div>
+              <div>✅ A obra foi <b>concluída</b> em <b>{media(r.fim)} dias</b> <small style={{ color: "#777" }}>({r.fim.length} de {L.length} concluídas)</small></div>
+            </div>
+
+            {/* 3) Comparativo das bases */}
             {!base && basesMes.length > 1 && (
-              <div className="ind-tabela" style={{ marginBottom: 12 }}>
+              <div className="ind-tabela" style={{ margin: "12px 0" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
                     <tr>
                       <th>Base</th>
                       <th>Obras</th>
-                      <th>Valor</th>
-                      <th>Não concluído</th>
-                      <th>Dias até a Retro ir</th>
-                      <th>Dias até o Blaster ir</th>
-                      <th>Dias até concluir</th>
-                      <th>Sem ida e sem conclusão</th>
-                      <th>Concluídas sem ida</th>
+                      <th style={{ color: "#d93025" }}>Esperando a equipe</th>
+                      <th>Equipe foi, falta concluir</th>
+                      <th>Concluídas</th>
+                      <th style={{ color: "#b26a00" }}>Concluídas sem a equipe ir</th>
+                      <th>Valor em aberto</th>
+                      <th>Retro chega em</th>
+                      <th>Blaster chega em</th>
                     </tr>
                   </thead>
                   <tbody>
                     {basesMes.map((b) => {
-                      const rb = resumoDificuldades(L.filter((d) => d.base === b));
+                      const LB = L.filter((d) => d.base === b);
+                      const rb = resumoDificuldades(LB);
+                      const n = (s: Situacao) => LB.filter((d) => situacaoDe(d) === s).length;
                       return (
                         <tr key={b}>
                           <td>
@@ -1495,16 +1528,16 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin, versao }: { dataInicio
                             </button>
                           </td>
                           <td>{rb.obras}</td>
-                          <td>{fmtReal(rb.valor)}</td>
-                          <td style={rb.valorAberto ? { color: "#d93025" } : undefined}>{fmtReal(rb.valorAberto)}</td>
-                          <td>{media(rb.idaRocha)} <small style={{ color: "#888" }}>({rb.idaRocha.length} de {rb.rocha})</small></td>
-                          <td>{media(rb.idaExplosivo)} <small style={{ color: "#888" }}>({rb.idaExplosivo.length} de {rb.explosivo})</small></td>
-                          <td>{media(rb.fim)} <small style={{ color: "#888" }}>({rb.fim.length} de {rb.rocha + rb.explosivo})</small></td>
-                          <td style={rb.aguardando ? { color: "#d93025", fontWeight: 600 } : undefined}>{rb.aguardando}</td>
-                          <td style={rb.semIdaSemJustificativa ? { color: "#d93025", fontWeight: 600 } : undefined}>
-                            {rb.semIda}
-                            {rb.semIdaSemJustificativa ? <small> ({rb.semIdaSemJustificativa} sem justificativa)</small> : null}
+                          <td style={n("esperando") ? { color: "#d93025", fontWeight: 700 } : undefined}>{n("esperando")}</td>
+                          <td>{n("andamento")}</td>
+                          <td>{n("concluida")}</td>
+                          <td style={rb.semIdaSemJustificativa ? { color: "#b26a00", fontWeight: 700 } : undefined}>
+                            {n("semEquipe")}
+                            {rb.semIdaSemJustificativa ? <small> ({rb.semIdaSemJustificativa} a justificar)</small> : null}
                           </td>
+                          <td style={rb.valorAberto ? { color: "#d93025" } : undefined}>{fmtReal(rb.valorAberto)}</td>
+                          <td>{rb.idaRocha.length ? `${media(rb.idaRocha)} dias` : "—"}</td>
+                          <td>{rb.idaExplosivo.length ? `${media(rb.idaExplosivo)} dias` : "—"}</td>
                         </tr>
                       );
                     })}
@@ -1512,51 +1545,76 @@ function AbaDificuldades({ dataInicio, dataFim, cpfAdmin, versao }: { dataInicio
                 </table>
               </div>
             )}
-            <div className="ind-tabela">
+
+            {/* 4) Lista das obras, agrupada pela situação (o que pede ação primeiro) */}
+            <div className="ind-tabela" style={{ marginTop: 12 }}>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr>
                     <th>Obra</th>
                     <th>Base</th>
+                    <th>Serviço</th>
                     <th>Valor</th>
-                    <th>Dificuldade</th>
-                    <th>Apontado</th>
-                    <th>1ª ida</th>
-                    <th>Dias até ir</th>
-                    <th>Concluída</th>
-                    <th>Dias até concluir</th>
+                    <th>Marcada em</th>
+                    <th>Equipe foi?</th>
+                    <th>Obra concluída?</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {L.map((d) => (
-                    <tr key={`${d.obra}-${d.tipo}`}>
-                      <td>{d.obra}</td>
-                      <td title={d.municipio}>{nomeBase(d.base)}</td>
-                      <td style={{ whiteSpace: "nowrap" }}>{d.valor != null ? fmtReal(d.valor) : "—"}</td>
-                      <td>{ROTULO_TIPO[d.tipo]}</td>
-                      <td>{formatarDataCurta(d.apontado)}</td>
-                      <td>
-                        {d.ida ? `${formatarDataCurta(d.ida)} · ${d.operadorIda}` : d.concluida ? (
-                          <JustificarSemIda
-                            d={d}
-                            cpfAdmin={cpfAdmin}
-                            onSalvo={(j) => setLista((l) => l && l.map((x) => (x.obra === d.obra && x.tipo === d.tipo && x.mes === d.mes ? { ...x, justificativa: j } : x)))}
-                          />
-                        ) : "—"}
-                      </td>
-                      <td>
-                        {d.ida ? diasEntre(d.apontado, d.ida) : d.concluida ? "—" : (
-                          <span style={{ color: "#d93025" }}>aguardando há {diasEntre(d.apontado, hoje)}</span>
-                        )}
-                      </td>
-                      <td>{d.concluida ? formatarDataCurta(d.concluida) : "—"}</td>
-                      <td>
-                        {d.concluida ? diasEntre(d.apontado, d.concluida) : (
-                          <span style={{ color: "#888" }}>em aberto há {diasEntre(d.apontado, hoje)}</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {(["esperando", "semEquipe", "andamento", "concluida"] as Situacao[]).map((sid) => {
+                    const s = SITUACOES.find((x) => x.id === sid)!;
+                    const G = L.filter((d) => situacaoDe(d) === sid).sort((a, b) => a.apontado.localeCompare(b.apontado));
+                    if (!G.length) return null;
+                    return (
+                      <Fragment key={sid}>
+                        <tr>
+                          <td colSpan={7} style={{ background: s.fundo, color: s.cor, fontWeight: 700, borderLeft: `4px solid ${s.cor}` }}>
+                            {s.titulo} ({G.length}) <small style={{ fontWeight: 400, color: "#555" }}>— {s.explica}</small>
+                          </td>
+                        </tr>
+                        {G.map((d) => (
+                          <tr key={`${d.obra}-${d.tipo}`}>
+                            <td><b>{d.obra}</b></td>
+                            <td title={d.municipio}>{nomeBase(d.base)}</td>
+                            <td>{d.tipo === "rocha" ? "🚜 Rocha · Retro" : "💥 Explosivo · Blaster"}</td>
+                            <td style={{ whiteSpace: "nowrap" }}>{d.valor != null ? fmtReal(d.valor) : "—"}</td>
+                            <td>
+                              {formatarDataCurta(d.apontado)}
+                              {d.remarcacoes ? <><br /><small style={{ color: "#777" }}>remarcada {d.remarcacoes}x</small></> : null}
+                            </td>
+                            <td>
+                              {d.ida ? (
+                                <>
+                                  ✔ {formatarDataCurta(d.ida)} · {d.operadorIda}
+                                  <br />
+                                  <small style={{ color: "#777" }}>{plural(diasEntre(d.apontado, d.ida), "dia", "dias")} depois de marcada</small>
+                                </>
+                              ) : d.concluida ? (
+                                <JustificarSemIda
+                                  d={d}
+                                  cpfAdmin={cpfAdmin}
+                                  onSalvo={(j) => setLista((l) => l && l.map((x) => (x.obra === d.obra && x.tipo === d.tipo && x.mes === d.mes ? { ...x, justificativa: j } : x)))}
+                                />
+                              ) : (
+                                <span style={{ color: "#d93025", fontWeight: 600 }}>Ainda não · esperando há {plural(diasEntre(d.apontado, hoje), "dia", "dias")}</span>
+                              )}
+                            </td>
+                            <td>
+                              {d.concluida ? (
+                                <>
+                                  ✔ {formatarDataCurta(d.concluida)}
+                                  <br />
+                                  <small style={{ color: "#777" }}>{plural(diasEntre(d.apontado, d.concluida), "dia", "dias")} depois de marcada</small>
+                                </>
+                              ) : (
+                                <span style={{ color: "#888" }}>Aberta há {plural(diasEntre(d.apontado, hoje), "dia", "dias")}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
